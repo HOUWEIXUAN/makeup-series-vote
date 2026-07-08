@@ -465,7 +465,7 @@ h2 {
     </main>
 
     <script>
-const POLL_ENDPOINT = "";
+const POLL_ENDPOINT = "https://script.google.com/macros/s/AKfycbyAT0VLUwx-Iis44OYHLwAMFVP9etgqDUu2F_OZH1E1mnmnDl0H7lPWBeps-XsqWThY/exec";
 
 const seriesNames = ["宠物日记系列", "饼干工坊系列", "下午茶物语系列", "夏日海洋系列"];
 const storageKey = "makeup-series-poll-v1";
@@ -474,20 +474,28 @@ const note = document.querySelector("#form-note");
 const resultList = document.querySelector("#result-list");
 const shareButton = document.querySelector("#share-button");
 
+function emptyVotes() {
+  return Object.fromEntries(seriesNames.map((name) => [name, 0]));
+}
+
 function isLocalFilePage() {
   return window.location.protocol === "file:";
+}
+
+function hasCloudPoll() {
+  return /^https:\/\/script\.google\.com\/.+\/exec$/.test(POLL_ENDPOINT);
 }
 
 function getVotes() {
   const saved = localStorage.getItem(storageKey);
   if (!saved) {
-    return Object.fromEntries(seriesNames.map((name) => [name, 0]));
+    return emptyVotes();
   }
 
   try {
-    return { ...Object.fromEntries(seriesNames.map((name) => [name, 0])), ...JSON.parse(saved) };
+    return { ...emptyVotes(), ...JSON.parse(saved) };
   } catch {
-    return Object.fromEntries(seriesNames.map((name) => [name, 0]));
+    return emptyVotes();
   }
 }
 
@@ -495,8 +503,7 @@ function saveVotes(votes) {
   localStorage.setItem(storageKey, JSON.stringify(votes));
 }
 
-function renderResults() {
-  const votes = getVotes();
+function renderResults(votes = getVotes()) {
   const total = Object.values(votes).reduce((sum, count) => sum + count, 0);
 
   resultList.innerHTML = seriesNames
@@ -519,15 +526,65 @@ function renderResults() {
     .join("");
 }
 
-async function submitToEndpoint(payload) {
-  if (!POLL_ENDPOINT) {
+function pollRequest(params) {
+  return new Promise((resolve, reject) => {
+    const callbackName = `pollCallback_${Date.now()}_${Math.random().toString(16).slice(2)}`;
+    const script = document.createElement("script");
+    const timeout = window.setTimeout(() => {
+      cleanup();
+      reject(new Error("投票后台响应超时"));
+    }, 10000);
+
+    function cleanup() {
+      window.clearTimeout(timeout);
+      script.remove();
+      delete window[callbackName];
+    }
+
+    window[callbackName] = (data) => {
+      cleanup();
+      resolve(data);
+    };
+
+    const url = new URL(POLL_ENDPOINT);
+    url.search = new URLSearchParams({ ...params, callback: callbackName }).toString();
+    script.src = url.toString();
+    script.onerror = () => {
+      cleanup();
+      reject(new Error("投票后台无法连接"));
+    };
+    document.body.appendChild(script);
+  });
+}
+
+async function loadCloudResults() {
+  if (!hasCloudPoll()) {
+    renderResults();
     return;
   }
 
-  await fetch(POLL_ENDPOINT, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
+  note.textContent = "正在读取云端统计...";
+  try {
+    const data = await pollRequest({ action: "stats" });
+    renderResults(data.votes || emptyVotes());
+    note.textContent = `已连接云端统计，共 ${data.total || 0} 票。`;
+  } catch {
+    renderResults();
+    note.textContent = "云端统计暂时读取失败，先显示本机预览结果。";
+  }
+}
+
+async function submitToEndpoint(payload) {
+  if (!hasCloudPoll()) {
+    return null;
+  }
+
+  return pollRequest({
+    action: "vote",
+    series: payload.series,
+    nickname: payload.nickname,
+    comment: payload.comment,
+    page: window.location.href,
   });
 }
 
@@ -548,17 +605,23 @@ form.addEventListener("submit", async (event) => {
     createdAt: new Date().toISOString(),
   };
 
-  const votes = getVotes();
-  votes[selected] = (votes[selected] || 0) + 1;
-  saveVotes(votes);
-  renderResults();
-
   try {
-    await submitToEndpoint(payload);
-    note.textContent = "投票成功，感谢参与！";
+    const result = await submitToEndpoint(payload);
+
+    if (result) {
+      renderResults(result.votes || emptyVotes());
+      note.textContent = `投票成功，已计入云端统计，共 ${result.total || 0} 票。`;
+    } else {
+      const votes = getVotes();
+      votes[selected] = (votes[selected] || 0) + 1;
+      saveVotes(votes);
+      renderResults(votes);
+      note.textContent = "投票成功，感谢参与！";
+    }
+
     form.reset();
   } catch {
-    note.textContent = "本机已记录；线上保存失败，请检查表单后台地址。";
+    note.textContent = "云端保存失败，请稍后再试。";
   }
 });
 
@@ -602,7 +665,7 @@ shareButton.addEventListener("click", async () => {
   }
 });
 
-renderResults();
+loadCloudResults();
 
     </script>
   </body>
